@@ -1,17 +1,20 @@
-// Pantalla principal: mapa, tu posición, velocidad y límite con remolque
+// Pantalla principal: mapa, tu posición, velocidad, ruta y límite con remolque
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as Location from 'expo-location';
 import { router } from 'expo-router';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import MapView from 'react-native-maps';
+import MapView, { Marker, Polyline } from 'react-native-maps';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Velocimetro } from '../../components/Velocimetro';
 import { limiteEfectivo, NOMBRE_VIA, TipoVia } from '../../constants/normativa';
 import { COLORES, RADIO } from '../../constants/tema';
 import { usePerfiles } from '../../context/PerfilesContext';
+import { useRuta } from '../../context/RutaContext';
 import { infoTipo } from '../../types/perfil';
+import { Coordenada } from '../../types/ruta';
+import { formatoDistancia, formatoDuracion, limiteEnPunto, puntoMasCercano } from '../../utils/geo';
 
 // Centro de España para cuando aún no tenemos tu ubicación
 const REGION_INICIAL = {
@@ -22,13 +25,18 @@ const REGION_INICIAL = {
 };
 
 const VIAS: TipoVia[] = ['autopista', 'convencional', 'urbana'];
+// A partir de esta distancia a la ruta consideramos que te has salido de ella
+const FUERA_DE_RUTA_M = 150;
 
 export default function MapaScreen() {
   const { perfilActivo } = usePerfiles();
+  const { ruta, setRuta } = useRuta();
+  const mapa = useRef<MapView>(null);
   const [permiso, setPermiso] = useState<'pendiente' | 'si' | 'no'>('pendiente');
   const [velocidad, setVelocidad] = useState<number | null>(null);
-  // Hasta conectar el servicio de mapas, el tipo de vía se elige a mano
-  const [via, setVia] = useState<TipoVia>('convencional');
+  const [posicion, setPosicion] = useState<Coordenada | null>(null);
+  // Sin ruta, el tipo de vía se elige a mano
+  const [viaManual, setViaManual] = useState<TipoVia>('convencional');
 
   useEffect(() => {
     let suscripcion: Location.LocationSubscription | undefined;
@@ -45,38 +53,94 @@ export default function MapaScreen() {
           const ms = pos.coords.speed;
           // speed viene en m/s; puede ser null o negativa si no hay dato
           setVelocidad(ms !== null && ms >= 0 ? ms * 3.6 : null);
+          setPosicion({ latitude: pos.coords.latitude, longitude: pos.coords.longitude });
         },
       );
     })();
     return () => suscripcion?.remove();
   }, []);
 
-  const limite = limiteEfectivo(via);
+  // Al calcular una ruta nueva, encuadrarla en el mapa
+  useEffect(() => {
+    if (!ruta || ruta.puntos.length < 2) return;
+    const t = setTimeout(() => {
+      mapa.current?.fitToCoordinates(ruta.puntos, {
+        edgePadding: { top: 120, right: 40, bottom: 260, left: 40 },
+        animated: true,
+      });
+    }, 300);
+    return () => clearTimeout(t);
+  }, [ruta]);
+
+  // Con ruta: el tipo de vía y el límite salen del tramo en el que estás
+  const enRuta = useMemo(() => {
+    if (!ruta || !posicion || ruta.puntos.length === 0) return null;
+    const { indice, metros } = puntoMasCercano(ruta.puntos, posicion);
+    if (metros > FUERA_DE_RUTA_M) return { fuera: true as const };
+    return { fuera: false as const, ...limiteEnPunto(ruta.tramos, indice) };
+  }, [ruta, posicion]);
+
+  const automatico = enRuta && !enRuta.fuera;
+  const via: TipoVia = automatico ? enRuta.tipoVia : viaManual;
+  const limite = automatico ? enRuta.limite : limiteEfectivo(viaManual);
   const tipo = perfilActivo ? infoTipo(perfilActivo.tipo) : undefined;
+  const fin = ruta?.puntos[ruta.puntos.length - 1];
 
   return (
     <View style={styles.contenedor}>
       <MapView
+        ref={mapa}
         style={StyleSheet.absoluteFill}
         initialRegion={REGION_INICIAL}
         showsUserLocation={permiso === 'si'}
-        followsUserLocation={permiso === 'si'}
+        followsUserLocation={permiso === 'si' && !ruta}
         showsMyLocationButton
         showsCompass
-      />
+      >
+        {ruta && (
+          <>
+            <Polyline coordinates={ruta.puntos} strokeColor={COLORES.primario} strokeWidth={6} />
+            <Marker coordinate={ruta.puntos[0]} title="Salida" description={ruta.origenNombre} pinColor="green" />
+            {fin && <Marker coordinate={fin} title="Destino" description={ruta.destinoNombre} />}
+            {ruta.paradas.map((p, i) => (
+              <Marker
+                key={`parada-${i}`}
+                coordinate={p.coordenada}
+                title={`Descanso ${i + 1}`}
+                description={`Aprox. a los ${formatoDuracion(p.minutos * 60)} de viaje`}
+                pinColor="orange"
+              />
+            ))}
+          </>
+        )}
+      </MapView>
 
       <SafeAreaView edges={['top']} style={styles.arriba} pointerEvents="box-none">
         <Pressable style={styles.chipPerfil} onPress={() => router.push('/perfiles')}>
-          <MaterialCommunityIcons
-            name={tipo?.icono ?? 'truck-trailer'}
-            size={22}
-            color={COLORES.primario}
-          />
+          <MaterialCommunityIcons name={tipo?.icono ?? 'truck-trailer'} size={22} color={COLORES.primario} />
           <Text style={styles.chipTexto} numberOfLines={1}>
             {perfilActivo?.nombre ?? 'Elige tu remolque'}
           </Text>
           <MaterialCommunityIcons name="chevron-down" size={20} color={COLORES.textoSuave} />
         </Pressable>
+
+        {ruta && (
+          <View style={styles.resumen}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.resumenTitulo} numberOfLines={1}>
+                {ruta.destinoNombre}
+              </Text>
+              <Text style={styles.resumenTexto}>
+                {formatoDistancia(ruta.distanciaMetros)} · {formatoDuracion(ruta.duracionSegundos)}
+                {ruta.paradas.length ? ` · ${ruta.paradas.length} descanso${ruta.paradas.length > 1 ? 's' : ''}` : ''}
+              </Text>
+            </View>
+            <Pressable onPress={() => setRuta(null)} hitSlop={10} style={styles.cerrar}>
+              <MaterialCommunityIcons name="close" size={20} color={COLORES.textoSuave} />
+            </Pressable>
+          </View>
+        )}
+
         {permiso === 'no' && (
           <Text style={styles.aviso}>
             Activa la ubicación en Ajustes del iPhone para ver tu posición y velocidad.
@@ -88,25 +152,46 @@ export default function MapaScreen() {
         <Velocimetro velocidad={velocidad} limite={limite} />
         <View style={{ flex: 1, gap: 8 }}>
           <Text style={styles.panelTitulo}>Límite con remolque</Text>
-          <View style={styles.selector}>
-            {VIAS.map((v) => (
-              <Pressable
-                key={v}
-                onPress={() => setVia(v)}
-                style={[styles.opcion, via === v && styles.opcionActiva]}
-              >
-                <Text style={[styles.opcionTexto, via === v && { color: '#fff' }]}>
-                  {NOMBRE_VIA[v]}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-          <Text style={styles.nota}>Pronto se detectará el tipo de vía automáticamente.</Text>
+          {automatico ? (
+            <>
+              <Text style={styles.viaAuto}>{NOMBRE_VIA[via]}</Text>
+              <Text style={styles.nota}>Detectado según tu ruta.</Text>
+            </>
+          ) : (
+            <>
+              <View style={styles.selector}>
+                {VIAS.map((v) => (
+                  <Pressable
+                    key={v}
+                    onPress={() => setViaManual(v)}
+                    style={[styles.opcion, viaManual === v && styles.opcionActiva]}
+                  >
+                    <Text style={[styles.opcionTexto, viaManual === v && { color: '#fff' }]}>
+                      {NOMBRE_VIA[v]}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+              <Text style={styles.nota}>
+                {enRuta?.fuera
+                  ? 'Te has salido de la ruta: elige el tipo de vía.'
+                  : 'Calcula una ruta para detectarlo solo.'}
+              </Text>
+            </>
+          )}
         </View>
       </View>
     </View>
   );
 }
+
+const sombra = {
+  shadowColor: '#000',
+  shadowOpacity: 0.15,
+  shadowRadius: 8,
+  shadowOffset: { width: 0, height: 2 },
+  elevation: 4,
+};
 
 const styles = StyleSheet.create({
   contenedor: { flex: 1 },
@@ -121,13 +206,22 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 10,
     borderRadius: 24,
-    shadowColor: '#000',
-    shadowOpacity: 0.15,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 4,
+    ...sombra,
   },
   chipTexto: { fontSize: 15, fontWeight: '700', color: COLORES.texto, flexShrink: 1 },
+  resumen: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#fff',
+    borderRadius: RADIO,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    ...sombra,
+  },
+  resumenTitulo: { fontSize: 15, fontWeight: '700', color: COLORES.texto },
+  resumenTexto: { fontSize: 13, color: COLORES.textoSuave, marginTop: 2 },
+  cerrar: { padding: 4 },
   aviso: {
     backgroundColor: COLORES.peligroClaro,
     color: COLORES.peligro,
@@ -146,13 +240,12 @@ const styles = StyleSheet.create({
     padding: 14,
     backgroundColor: COLORES.tarjeta,
     borderRadius: RADIO,
-    shadowColor: '#000',
-    shadowOpacity: 0.15,
+    ...sombra,
     shadowRadius: 10,
-    shadowOffset: { width: 0, height: 2 },
     elevation: 6,
   },
   panelTitulo: { fontSize: 14, fontWeight: '700', color: COLORES.texto },
+  viaAuto: { fontSize: 18, fontWeight: '800', color: COLORES.primario },
   selector: { flexDirection: 'row', gap: 6, flexWrap: 'wrap' },
   opcion: {
     paddingHorizontal: 10,

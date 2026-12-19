@@ -5,10 +5,12 @@ import React from 'react';
 
 import { COLORES } from '../constants/tema';
 import { PerfilesProvider } from '../context/PerfilesContext';
+import { RutaProvider } from '../context/RutaContext';
 
 export default function RootLayout() {
   return (
     <PerfilesProvider>
+      <RutaProvider>
       <StatusBar style="dark" />
       <Stack
         screenOptions={{
@@ -22,6 +24,7 @@ export default function RootLayout() {
           options={{ title: 'Perfil de remolque', presentation: 'modal' }}
         />
       </Stack>
+      </RutaProvider>
     </PerfilesProvider>
   );
 }
