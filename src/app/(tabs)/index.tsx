@@ -11,10 +11,17 @@ import { Velocimetro } from '../../components/Velocimetro';
 import { limiteEfectivo, NOMBRE_VIA, TipoVia } from '../../constants/normativa';
 import { COLORES, RADIO } from '../../constants/tema';
 import { usePerfiles } from '../../context/PerfilesContext';
+import { useAjustes } from '../../context/AjustesContext';
 import { useRuta } from '../../context/RutaContext';
+import { useAvisos } from '../../hooks/useAvisos';
 import { infoTipo } from '../../types/perfil';
 import { Coordenada } from '../../types/ruta';
-import { formatoDistancia, formatoDuracion, limiteEnPunto, puntoMasCercano } from '../../utils/geo';
+import {
+  formatoDistancia,
+  formatoDuracion,
+  limiteEnPunto,
+  puntoMasCercano,
+} from '../../utils/geo';
 
 // Centro de España para cuando aún no tenemos tu ubicación
 const REGION_INICIAL = {
@@ -31,6 +38,7 @@ const FUERA_DE_RUTA_M = 150;
 export default function MapaScreen() {
   const { perfilActivo } = usePerfiles();
   const { ruta, setRuta } = useRuta();
+  const { ajustes } = useAjustes();
   const mapa = useRef<MapView>(null);
   const [permiso, setPermiso] = useState<'pendiente' | 'si' | 'no'>('pendiente');
   const [velocidad, setVelocidad] = useState<number | null>(null);
@@ -77,12 +85,19 @@ export default function MapaScreen() {
     if (!ruta || !posicion || ruta.puntos.length === 0) return null;
     const { indice, metros } = puntoMasCercano(ruta.puntos, posicion);
     if (metros > FUERA_DE_RUTA_M) return { fuera: true as const };
-    return { fuera: false as const, ...limiteEnPunto(ruta.tramos, indice) };
+    return { fuera: false as const, indice, ...limiteEnPunto(ruta.tramos, indice) };
   }, [ruta, posicion]);
 
   const automatico = enRuta && !enRuta.fuera;
   const via: TipoVia = automatico ? enRuta.tipoVia : viaManual;
   const limite = automatico ? enRuta.limite : limiteEfectivo(viaManual);
+  const siguiente = useAvisos({
+    ajustes,
+    velocidad,
+    limite,
+    ruta,
+    indice: automatico ? enRuta.indice : null,
+  });
   const tipo = perfilActivo ? infoTipo(perfilActivo.tipo) : undefined;
   const fin = ruta?.puntos[ruta.puntos.length - 1];
 
@@ -105,9 +120,16 @@ export default function MapaScreen() {
             {ruta.paradas.map((p, i) => (
               <Marker
                 key={`parada-${i}`}
-                coordinate={p.coordenada}
-                title={`Descanso ${i + 1}`}
-                description={`Aprox. a los ${formatoDuracion(p.minutos * 60)} de viaje`}
+                coordinate={p.area?.coordenada ?? p.coordenada}
+                title={`Descanso ${i + 1}${p.area ? `: ${p.area.nombre}` : ''}`}
+                description={[
+                  `Aprox. a las ${formatoDuracion(p.minutos * 60)} de viaje`,
+                  p.veterinario
+                    ? `Veterinario: ${p.veterinario.nombre} (${formatoDistancia(p.veterinario.distancia)})`
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
                 pinColor="orange"
               />
             ))}
@@ -124,7 +146,19 @@ export default function MapaScreen() {
           <MaterialCommunityIcons name="chevron-down" size={20} color={COLORES.textoSuave} />
         </Pressable>
 
-        {ruta && (
+        {siguiente && (
+          <View style={styles.giro}>
+            <MaterialCommunityIcons name={iconoManiobra(siguiente.instruccion.maniobra)} size={30} color="#fff" />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.giroMetros}>{formatoDistancia(siguiente.metros)}</Text>
+              <Text style={styles.giroTexto} numberOfLines={2}>
+                {siguiente.instruccion.mensaje}
+              </Text>
+            </View>
+          </View>
+        )}
+
+        {ruta && !siguiente && (
           <View style={styles.resumen}>
             <View style={{ flex: 1 }}>
               <Text style={styles.resumenTitulo} numberOfLines={1}>
@@ -185,6 +219,19 @@ export default function MapaScreen() {
   );
 }
 
+type Icono = React.ComponentProps<typeof MaterialCommunityIcons>['name'];
+
+/** Icono según la maniobra que devuelve TomTom (TURN_LEFT, ROUNDABOUT_RIGHT…) */
+function iconoManiobra(maniobra?: string): Icono {
+  const m = (maniobra ?? '').toUpperCase();
+  if (m.includes('ROUNDABOUT')) return 'rotate-right';
+  if (m.includes('ARRIVE')) return 'flag-checkered';
+  if (m.includes('LEFT')) return 'arrow-top-left';
+  if (m.includes('RIGHT')) return 'arrow-top-right';
+  if (m.includes('MOTORWAY') || m.includes('EXIT')) return 'highway';
+  return 'arrow-up';
+}
+
 const sombra = {
   shadowColor: '#000',
   shadowOpacity: 0.15,
@@ -222,6 +269,18 @@ const styles = StyleSheet.create({
   resumenTitulo: { fontSize: 15, fontWeight: '700', color: COLORES.texto },
   resumenTexto: { fontSize: 13, color: COLORES.textoSuave, marginTop: 2 },
   cerrar: { padding: 4 },
+  giro: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: COLORES.primario,
+    borderRadius: RADIO,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    ...sombra,
+  },
+  giroMetros: { fontSize: 22, fontWeight: '800', color: '#fff' },
+  giroTexto: { fontSize: 14, color: '#fff', marginTop: 2 },
   aviso: {
     backgroundColor: COLORES.peligroClaro,
     color: COLORES.peligro,

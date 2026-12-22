@@ -4,11 +4,13 @@ import { StatusBar } from 'expo-status-bar';
 import React from 'react';
 
 import { COLORES } from '../constants/tema';
+import { AjustesProvider } from '../context/AjustesContext';
 import { PerfilesProvider } from '../context/PerfilesContext';
 import { RutaProvider } from '../context/RutaContext';
 
 export default function RootLayout() {
   return (
+    <AjustesProvider>
     <PerfilesProvider>
       <RutaProvider>
       <StatusBar style="dark" />
@@ -26,5 +28,6 @@ export default function RootLayout() {
       </Stack>
       </RutaProvider>
     </PerfilesProvider>
+    </AjustesProvider>
   );
 }

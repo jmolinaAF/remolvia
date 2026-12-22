@@ -14,6 +14,15 @@ export function distanciaMetros(a: Coordenada, b: Coordenada): number {
   return 2 * R * Math.asin(Math.sqrt(h));
 }
 
+/** Metros acumulados desde el primer punto hasta cada punto */
+export function distanciasAcumuladas(puntos: Coordenada[]): number[] {
+  const acumulada = puntos.length ? [0] : [];
+  for (let i = 1; i < puntos.length; i++) {
+    acumulada.push(acumulada[i - 1] + distanciaMetros(puntos[i - 1], puntos[i]));
+  }
+  return acumulada;
+}
+
 /** Índice del punto de la ruta más cercano a una posición, y a qué distancia está */
 export function puntoMasCercano(
   puntos: Coordenada[],
@@ -47,28 +56,33 @@ export function limiteEnPunto(
  */
 export function calcularParadas(
   puntos: Coordenada[],
+  distancias: number[],
   duracionSegundos: number,
   cadaMinutos: number,
 ): ParadaDescanso[] {
   if (!cadaMinutos || puntos.length < 2) return [];
-  const acumulada = [0];
-  for (let i = 1; i < puntos.length; i++) {
-    acumulada.push(acumulada[i - 1] + distanciaMetros(puntos[i - 1], puntos[i]));
-  }
-  const total = acumulada[acumulada.length - 1];
+  const total = distancias[distancias.length - 1];
   const totalMin = duracionSegundos / 60;
   const paradas: ParadaDescanso[] = [];
   let j = 0;
   for (let min = cadaMinutos; min < totalMin; min += cadaMinutos) {
     const objetivo = total * (min / totalMin);
-    while (j < acumulada.length - 1 && acumulada[j] < objetivo) j++;
-    paradas.push({ coordenada: puntos[j], minutos: Math.round(min) });
+    while (j < distancias.length - 1 && distancias[j] < objetivo) j++;
+    paradas.push({ coordenada: puntos[j], indice: j, minutos: Math.round(min) });
   }
   return paradas;
 }
 
 export function formatoDistancia(metros: number): string {
   return metros < 1000 ? `${Math.round(metros)} m` : `${(metros / 1000).toFixed(metros < 10000 ? 1 : 0)} km`;
+}
+
+/** Distancia para decirla en voz alta: "300 metros", "1,5 kilómetros" */
+export function distanciaHablada(metros: number): string {
+  const redondeo = Math.max(50, Math.round(metros / 50) * 50);
+  if (redondeo < 1000) return `${redondeo} metros`;
+  const km = Math.round(metros / 100) / 10;
+  return `${String(km).replace('.', ',')} ${km === 1 ? 'kilómetro' : 'kilómetros'}`;
 }
 
 export function formatoDuracion(segundos: number): string {

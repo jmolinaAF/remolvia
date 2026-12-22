@@ -3,8 +3,8 @@
 // proveedor de mapas (por ejemplo, a HERE) sin tocar el resto de la app.
 import { LIMITES_REMOLQUE, TipoVia } from '../constants/normativa';
 import { PerfilRemolque } from '../types/perfil';
-import { Coordenada, Ruta, Tramo } from '../types/ruta';
-import { calcularParadas } from '../utils/geo';
+import { Coordenada, Instruccion, LugarCercano, ParadaDescanso, Ruta, Tramo } from '../types/ruta';
+import { calcularParadas, distanciasAcumuladas } from '../utils/geo';
 
 const CLAVE = process.env.EXPO_PUBLIC_TOMTOM_API_KEY ?? '';
 const BASE = 'https://api.tomtom.com';
@@ -94,6 +94,9 @@ export async function calcularRuta(
   // Tramos que queremos que nos marque TomTom
   for (const s of ['motorway', 'urban', 'speedLimit']) params.append('sectionType', s);
   if (opciones.evitarPeajes) params.append('avoid', 'tollRoads');
+  // Instrucciones de giro en texto y en español
+  params.append('instructionsType', 'text');
+  params.append('language', 'es-ES');
 
   const url = `${BASE}/routing/1/calculateRoute/${o.latitude},${o.longitude}:${d.latitude},${d.longitude}/json?${params}`;
   const datos = await pedir(url);
@@ -131,14 +134,77 @@ export async function calcularRuta(
   }
 
   const duracion = ruta.summary?.travelTimeInSeconds ?? 0;
+  const distancias = distanciasAcumuladas(puntos);
   const llevaAnimales = perfil.tipo === 'caballos' || perfil.tipo === 'ganado';
+  const paradasBase = llevaAnimales
+    ? calcularParadas(puntos, distancias, duracion, perfil.pausaCadaMin ?? 0)
+    : [];
+
+  // 3) Instrucciones de giro
+  const instrucciones: Instruccion[] = (ruta.guidance?.instructions ?? [])
+    .filter((ins: any) => typeof ins.pointIndex === 'number' && ins.message)
+    .map((ins: any) => ({
+      indice: Math.min(ultimo, ins.pointIndex),
+      mensaje: String(ins.message),
+      maniobra: ins.maneuver,
+    }));
+
   return {
     origenNombre: origen.nombre,
     destinoNombre: destino.nombre,
     puntos,
+    distancias,
     tramos,
+    instrucciones,
     distanciaMetros: ruta.summary?.lengthInMeters ?? 0,
     duracionSegundos: duracion,
-    paradas: llevaAnimales ? calcularParadas(puntos, duracion, perfil.pausaCadaMin ?? 0) : [],
+    paradas: await completarParadas(paradasBase, llevaAnimales),
   };
+}
+
+/** Busca el lugar (POI) más cercano a una posición que coincida con el texto */
+export async function buscarCerca(
+  texto: string,
+  cerca: Coordenada,
+  radioMetros: number,
+): Promise<LugarCercano | undefined> {
+  comprobarClave();
+  const url =
+    `${BASE}/search/2/search/${encodeURIComponent(texto)}.json` +
+    `?key=${CLAVE}&lat=${cerca.latitude}&lon=${cerca.longitude}` +
+    `&radius=${radioMetros}&limit=1&idxSet=POI&language=es-ES`;
+  const datos = await pedir(url);
+  const r = datos?.results?.[0];
+  if (!r?.position || !r?.poi?.name) return undefined;
+  return {
+    nombre: r.poi.name,
+    coordenada: { latitude: r.position.lat, longitude: r.position.lon },
+    distancia: Math.round(r.dist ?? 0),
+  };
+}
+
+/** Añade a cada parada el área de servicio y, si llevas animales, el veterinario más cercano */
+async function completarParadas(
+  paradas: ParadaDescanso[],
+  llevaAnimales: boolean,
+): Promise<ParadaDescanso[]> {
+  // Si una búsqueda falla, la parada se queda con su punto aproximado
+  const seguro = async (p: Promise<LugarCercano | undefined>) => {
+    try {
+      return await p;
+    } catch {
+      return undefined;
+    }
+  };
+  return Promise.all(
+    paradas.map(async (parada) => {
+      const area =
+        (await seguro(buscarCerca('área de servicio', parada.coordenada, 10000))) ??
+        (await seguro(buscarCerca('gasolinera', parada.coordenada, 10000)));
+      const veterinario = llevaAnimales
+        ? await seguro(buscarCerca('veterinario', parada.coordenada, 25000))
+        : undefined;
+      return { ...parada, area, veterinario };
+    }),
+  );
 }
